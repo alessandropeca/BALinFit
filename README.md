@@ -4,7 +4,7 @@
 If you use this software, please [cite our paper (Peca+25b)](https://ui.adsabs.harvard.edu/abs/2025arXiv250710674P/exportcitation).
 
 ## 🚀 Enjoy Bayesian regression with asymmetric errors! 🚀
-## 🚧 Under heavy construction 🚧 
+
 
 ![Example Plot](fit_results.png)
 ![Example Plot](corner_results.png)

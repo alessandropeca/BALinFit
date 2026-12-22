@@ -1,9 +1,9 @@
 # Changelog
 
-## v0.4.0 (2026-12-22)
+## v0.5.0 (2026-12-22)
 
 Results change from earlier versions. Rerun fits made with v0.3.x or with
-development copies of v0.4.
+development copies of the unreleased v0.4.
 
 ### New Features
 

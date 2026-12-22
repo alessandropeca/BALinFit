@@ -1,4 +1,4 @@
-"""Unit tests for BALinFit v0.4 features.
+"""Unit tests for BALinFit v0.5 features.
 
 Covers:
 - All AsymmetricError families: normalisation, CDF/SF consistency, mixture moments.

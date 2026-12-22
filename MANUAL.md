@@ -55,10 +55,10 @@ Standard tools assume symmetric Gaussian errors. BALinFit properly handles:
 | Asymmetric Y errors | No | Yes |
 | Asymmetric X errors | No | Yes |
 | Upper/lower limits in Y | Limited | Yes |
-| Upper/lower limits in X | No | Yes (both paths since v0.4) |
+| Upper/lower limits in X | No | Yes (both paths since v0.5) |
 | Intrinsic scatter | Some | Yes (fitted, optional half-Cauchy prior) |
-| Pluggable error family (Normal / Student-t / Laplace / outlier mix) | No | Yes (since v0.4) |
-| Count Y likelihood (Poisson, Exponential) | Sometimes | Yes (since v0.4) |
+| Pluggable error family (Normal / Student-t / Laplace / outlier mix) | No | Yes (since v0.5) |
+| Count Y likelihood (Poisson, Exponential) | Sometimes | Yes (since v0.5) |
 | Scalability to 1000+ points | Yes | Yes (marginalized) |
 
 ---
@@ -229,7 +229,7 @@ results = bayesian_regression(
 
 ## 6. Function Parameters
 
-### Main Function Signature (Marginalized, v0.4)
+### Main Function Signature (Marginalized, v0.5)
 
 ```python
 bayesian_regression(
@@ -630,7 +630,7 @@ combined with the prior first. Writing `mᵢ = X_obs − μᵢˣ` and
 Y limits replace each Gaussian component PDF with its CDF (upper) or
 survival function (lower), using the convolved component variance.
 
-### Marginalized Likelihood (X-Limit Points, v0.4)
+### Marginalized Likelihood (X-Limit Points, v0.5)
 
 With the default Gaussian prior, an X upper limit `L` contributes
 `P(X_obs < L, Y_obs)`. For each pair of components, observed X and Y are jointly
@@ -673,7 +673,7 @@ P(r) = Σ± 2·σ±/(σ₋ + σ₊) · N(r | 0, s±²) · Φ(± r·σ± / (σ_in
 The simplified hierarchical limits instead use one Gaussian of width
 `√(σ_y_meas² + σ_int²)`.
 
-### Hyperprior on σ_int (v0.4)
+### Hyperprior on σ_int (v0.5)
 
 `prior_sigma_int=("half_cauchy", scale)` switches from a uniform prior
 to half-Cauchy(0, scale):

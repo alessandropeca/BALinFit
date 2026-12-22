@@ -142,7 +142,7 @@ def main():
     dt_emcee, samples_emcee = run_standard_emcee(x_obs, y_obs, yel, yeh)
     report("Standard emcee (symmetric, avg errors)", dt_emcee, summarize_samples(samples_emcee))
 
-    # 2. BALinFit marginalized v0.4 with SplitNormal (default)
+    # 2. BALinFit marginalized v0.5 with SplitNormal (default)
     t0 = time.time()
     r_marg = bayesian_regression(
         x_obs, y_obs, xel, xeh, yel, yeh,
@@ -166,7 +166,7 @@ def main():
     print()
     print("=" * 78)
     print("BENCHMARK 2: X upper limits (last 3 points)")
-    print("This scenario requires v0.4's marginalized X-limit support.")
+    print("This scenario requires v0.5's marginalized X-limit support.")
     print("=" * 78)
 
     x_obs2, y_obs2, xel2, xeh2, yel2, yeh2 = make_data(seed=42)
@@ -187,7 +187,7 @@ def main():
         show_progress=False, random_seed=42,
     )
     dt_marg2 = time.time() - t0
-    report("BALinFit Marginalized v0.4 (with X upper limits)",
+    report("BALinFit Marginalized v0.5 (with X upper limits)",
            dt_marg2, summarize_bali(r_marg2))
 
     t0 = time.time()

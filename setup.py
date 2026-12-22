@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name='BALinFit',
-    version='0.4.0',
+    version='0.5.0',
     description='Linear regression using MCMC with asymmetric uncertainties',
     author='Alessandro Peca',
     author_email='peca.alessandro@gmail.com',

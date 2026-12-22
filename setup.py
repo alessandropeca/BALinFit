@@ -2,18 +2,18 @@ from setuptools import setup, find_packages
 
 setup(
     name='BALinFit',
-    version='0.1.0',
+    version='0.4.0',
     description='Linear regression using MCMC with asymmetric uncertainties',
     author='Alessandro Peca',
     author_email='peca.alessandro@gmail.com',
-    url='https://github.com/yourusername/BALinFit',
+    url='https://github.com/alessandropeca/BALinFit',
     packages=find_packages(),
+    python_requires='>=3.8',
     install_requires=[
         'numpy',
-        'emcee',
+        'emcee>=3.0',
         'corner',
         'matplotlib',
-        'tqdm',
         'scipy'
     ],
     classifiers=[

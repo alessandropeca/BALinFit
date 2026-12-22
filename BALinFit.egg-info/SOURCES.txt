@@ -1,12 +1,9 @@
 .DS_Store
-BALin_example.ipynb
 README.md
-corner_results.png
-fit_results.png
 setup.py
-test.csv
 BALinFit/__init__.py
-BALinFit/bayes_linfit.py
+BALinFit/bayes_linfit_hierarchical.py
+BALinFit/bayes_linfit_marginalized.py
 BALinFit.egg-info/PKG-INFO
 BALinFit.egg-info/SOURCES.txt
 BALinFit.egg-info/dependency_links.txt

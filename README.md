@@ -162,8 +162,8 @@ The linear model is `Y_model = intercept + slope × X_true`. The default
 fitter integrates over latent X using Gaussian mixtures and adds intrinsic
 scatter to the Y component variances. True X values share a Gaussian prior
 fitted with the line, which avoids a slope biased toward zero. It supports censored X and Y values.
-For X limits it uses bounded numerical integration, so check sensitivity to
-the integration range and number of nodes.
+X limits include each point's X error, but the result depends on the X
+distribution being roughly Gaussian.
 
 Use `bayesian_regression_hierarchical` to sample latent X values with
 split-normal measurement errors. The default fitter also supports

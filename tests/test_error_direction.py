@@ -76,6 +76,21 @@ def test_marginalized_x_limit_points_use_y_direction(long_side, sign):
     assert sign * r["intercept_median"] > 0.1
 
 
+def test_marginalized_x_limit_uses_x_direction():
+    # Half the points are upper limits at x=2 whose y says the truth is near 2.8.
+    # A long upper error allows that; a long lower error pulls the line instead.
+    x = np.r_[X, np.full(6, 2.0)]
+    y = np.r_[X, np.full(6, 2.8)]
+    err, limits = np.full(12, 0.3), np.arange(12) >= 6
+    intercepts = {}
+    for side in ("upper", "lower"):
+        low, high = (np.r_[np.full(6, 0.05), e] for e in errors(side))
+        r = bayesian_regression(x, y, low, high, err, err, x_upper_limits=limits,
+                                prior_slope=(0.99, 1.01), **SETTINGS)
+        intercepts[side] = r["intercept_median"]
+    assert intercepts["lower"] > intercepts["upper"] + 0.1
+
+
 def test_count_fit_uses_same_x_direction():
     y = np.round(100 + 50 * X)
     intercepts = []

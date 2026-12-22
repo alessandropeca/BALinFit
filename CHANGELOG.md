@@ -15,6 +15,11 @@
   hierarchical fitter needs four more walkers than before. `samples` keeps its
   columns; the new ones are in `x_prior_samples`. Use `x_prior="flat"` for the
   old behaviour.
+- **X errors now apply to X limits in the marginalized fitter.** Limits were
+  treated as exact bounds on the true value. In 240 simulated datasets the mean
+  slope bias went from -0.21 to -0.01 for Gaussian X and from -0.35 to -0.16 for
+  uniform X (true slope 3). The calculation is in closed form, so `x_quad_n` and
+  `x_quad_range` now apply only with `x_prior="flat"`.
 - **Exact intrinsic scatter in the hierarchical fitter.** Scatter was added in
   quadrature to each side of the split-normal error, which shifted the line.
   It is now convolved with the error for detections and for limits with

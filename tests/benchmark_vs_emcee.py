@@ -166,7 +166,7 @@ def main():
     print()
     print("=" * 78)
     print("BENCHMARK 2: X upper limits (last 3 points)")
-    print("This scenario requires v0.4's marginalized X-limit quadrature.")
+    print("This scenario requires v0.4's marginalized X-limit support.")
     print("=" * 78)
 
     x_obs2, y_obs2, xel2, xeh2, yel2, yeh2 = make_data(seed=42)
@@ -187,7 +187,7 @@ def main():
         show_progress=False, random_seed=42,
     )
     dt_marg2 = time.time() - t0
-    report("BALinFit Marginalized v0.4 (X-upper-limits via quadrature)",
+    report("BALinFit Marginalized v0.4 (with X upper limits)",
            dt_marg2, summarize_bali(r_marg2))
 
     t0 = time.time()

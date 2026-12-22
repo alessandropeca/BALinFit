@@ -14,10 +14,9 @@ from BALinFit.bayes_linfit_hierarchical import (
     log_probability_hierarchical, split_normal_logpdf,
 )
 from BALinFit.bayes_linfit_marginalized import (
-    _build_xlimit_data, _count_log_like, _detection_log_like,
-    _prepare_count_quadrature, _xlimit_log_like,
+    _count_log_like, _detection_log_like, _log_bivariate_normal_cdf,
+    _prepare_count_quadrature, _xlimit_gaussian_log_like,
 )
-from BALinFit.distributions import SplitNormal
 
 FITTERS = [bayesian_regression, bayesian_regression_hierarchical]
 HYPER = (1.0, 0.8)
@@ -57,13 +56,36 @@ def test_count_likelihood_matches_integral_over_latent_x():
     assert actual == pytest.approx(np.log(expected), abs=1e-7)
 
 
-def test_x_limit_matches_integral_over_latent_x():
-    x, y, err = np.array([1.5, 0.0]), np.array([-0.9, 0.0]), np.full(2, 0.4)
-    data, _ = _build_xlimit_data(x, y, np.array([True, False]), None, err, err,
-                                 SplitNormal(), 201, (-5.0, 5.0))
-    expected = quad(lambda t: norm.pdf(t, *HYPER)
-                    * norm.pdf(y[0], A + B * t, np.hypot(0.4, SCATTER)), -5, 1.5)[0]
-    assert _xlimit_log_like(A, B, SCATTER, data, HYPER) == pytest.approx(np.log(expected), abs=1e-3)
+@pytest.mark.parametrize("censor", [None, "upper", "lower"])
+@pytest.mark.parametrize("x_upper", [True, False])
+@pytest.mark.parametrize("x_errors", [(0.5, 0.2), (0.05, 0.9)])
+def test_x_limit_matches_integral_over_latent_x(censor, x_upper, x_errors):
+    x, y = 1.3, -0.9
+    mix = precompute_mixtures([x_errors[0]], [x_errors[1]], [0.3], [0.6])
+    parts = {a: list(zip(*(mix[f"{a}_{k}"][0] for k in ("weights", "means", "stds")))) for a in "xy"}
+    y_fn = {None: norm.pdf, "upper": norm.cdf, "lower": norm.sf}[censor]
+    x_fn = norm.cdf if x_upper else norm.sf
+
+    def integrand(t):
+        return (norm.pdf(t, *HYPER) * sum(w * x_fn(x, t + m, s) for w, m, s in parts["x"])
+                * sum(w * y_fn(y, A + B * t + m, np.hypot(s, SCATTER)) for w, m, s in parts["y"]))
+
+    expected = quad(integrand, -6, 8, points=[x], epsabs=1e-13, limit=300)[0]
+    limits = dict(mixtures=mix, x_obs=np.array([x]), y_obs=np.array([y]),
+                  x_upper=np.array([x_upper]), y_upper=np.array([censor == "upper"]),
+                  y_lower=np.array([censor == "lower"]))
+    assert _xlimit_gaussian_log_like(A, B, SCATTER, limits, HYPER) == pytest.approx(
+        np.log(expected), abs=1e-7)
+
+
+@pytest.mark.parametrize("rho", [-0.95, 0.0, 0.6])
+def test_bivariate_normal_cdf(rho):
+    for h in (-1.5, 0.0, 0.7):
+        for k in (-0.8, 0.0, 2.0):
+            expected = quad(lambda z: norm.pdf(z) * norm.cdf((k - rho * z) / np.sqrt(1 - rho**2)),
+                            -12, h, epsabs=1e-13)[0]
+            actual = np.exp(_log_bivariate_normal_cdf(np.array(h), np.array(k), rho))
+            assert actual == pytest.approx(expected, abs=1e-10)
 
 
 @pytest.mark.parametrize("low,high,scatter", [(0.3, 1.2, 0.7), (1.5, 0.2, 0.1), (0.5, 0.5, 2.0)])
@@ -119,6 +141,41 @@ def test_gaussian_x_prior_removes_slope_attenuation():
 
     assert slope(False) < 2.7
     assert slope(True) == pytest.approx(3.0, abs=0.1)
+
+
+def test_x_limits_do_not_bias_slope():
+    rng = np.random.default_rng(8)
+    n = 4000
+    x_true = rng.normal(2.5, 1.4, n)
+    x = x_true + rng.normal(0, 0.5, n)
+    y = 2 + 3 * x_true + rng.normal(0, 1.5, n)
+    upper, lower = x < 1.0, x > 4.0
+    hit = upper | lower
+
+    def mixtures(mask):
+        return precompute_mixtures(*(np.full(mask.sum(), s) for s in (0.5, 0.5, 1e-3, 1e-3)))
+
+    detected = mixtures(~hit)
+    limits = dict(mixtures=mixtures(hit), x_obs=np.where(upper, 1.0, 4.0)[hit], y_obs=y[hit],
+                  x_upper=upper[hit], y_upper=None, y_lower=None)
+
+    def loss(p):
+        line, hyper = (p[0], p[1], np.exp(p[2])), (p[3], np.exp(p[4]))
+        return -(_detection_log_like(*line, x[~hit], y[~hit], detected, x_hyper=hyper)
+                 + _xlimit_gaussian_log_like(*line, limits, hyper))
+
+    best = minimize(loss, [2, 3, np.log(1.5), 2.5, np.log(1.4)], method="Nelder-Mead",
+                    options=dict(maxiter=2000)).x
+    assert best[1] == pytest.approx(3.0, abs=0.1)
+    assert best[0] == pytest.approx(2.0, abs=0.25)
+
+
+def test_quadrature_window_warns_when_unused():
+    x, err = np.arange(6.0), np.full(6, 0.2)
+    with pytest.warns(RuntimeWarning, match="x_quad_range"):
+        bayesian_regression(x, x, err, err, err, err, x_quad_range=(0, 5), n_walkers=12,
+                            n_steps=20, burn_in=5, thin=1, show_progress=False,
+                            make_corner=False, random_seed=1)
 
 
 @pytest.mark.parametrize("fit", FITTERS)

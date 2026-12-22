@@ -14,9 +14,10 @@ This module fits ``Y = intercept + slope * X`` with:
   rate ``lambda = intercept + slope * X_true``.
 - Asymmetric upper / lower limits in both X and Y. Y limits are handled
   with the standard censored-likelihood construction (log CDF / log SF
-  of the convolved Gaussian mixture). X limits use per-point 1D
-  trapezoidal quadrature over latent X_true on a bounded interval (the
-  detection points remain analytic).
+  of the convolved Gaussian mixture). X limits are treated the same way,
+  including that point's X error, through the joint Gaussian distribution of
+  observed X and Y. With ``x_prior="flat"`` they are instead exact bounds on
+  X_true, integrated by quadrature over a bounded interval.
 - A Gaussian prior on latent X_true whose mean and width are fitted with the
   line (``x_prior="gaussian"``, the default). A flat prior ignores that the
   X values come from a finite range and biases the slope toward zero.
@@ -25,8 +26,9 @@ This module fits ``Y = intercept + slope * X`` with:
 """
 
 import numpy as np
-from scipy.special import logsumexp, log_ndtr
+from scipy.special import logsumexp, log_ndtr, ndtr, owens_t
 import emcee
+import warnings
 
 from .bayes_linfit_hierarchical import (
     _prior_bounds, _initialize_globals, _prepare_walkers, _validate_mcmc,
@@ -166,10 +168,10 @@ def _detection_log_like(intercept, slope, sigma_int,
     return float(np.sum(logsumexp(log_w + log_prob, axis=(1, 2))))
 
 
-def _xlimit_log_like(intercept, slope, sigma_int, xlim_data, x_hyper=None):
-    """Integrate Y likelihood over each X-limit interval by trapezoidal quadrature.
+def _xlimit_log_like(intercept, slope, sigma_int, xlim_data):
+    """X-limit likelihood for a flat X prior, by trapezoidal quadrature.
 
-    A Gaussian X prior weights the nodes; None leaves them uniformly weighted.
+    The limits are exact bounds on X_true; X errors are not used.
     """
     if xlim_data is None or xlim_data['n_xlim'] == 0:
         return 0.0
@@ -184,11 +186,59 @@ def _xlimit_log_like(intercept, slope, sigma_int, xlim_data, x_hyper=None):
     )
     log_terms = (xlim_data['log_w_quad'][:, :, None]
                  + xlim_data['y_log_weights'][:, None, :] + log_prob)
-    if x_hyper is not None:
-        mu, tau = x_hyper
-        log_terms += (-0.5 * np.log(2.0 * np.pi) - np.log(tau)
-                      - 0.5 * ((x_nodes - mu) / tau) ** 2)[:, :, None]
     return float(np.sum(logsumexp(log_terms, axis=(1, 2))))
+
+
+def _log_bivariate_normal_cdf(h, k, rho):
+    """Log P(Z1 < h, Z2 < k) for standard normals with correlation rho.
+
+    Uses Owen's (1956) formula. Absolute precision is about 1e-16, so far
+    tails are floored.
+    """
+    # Owen's slopes divide by h and k; a tiny offset gives the correct limit at zero.
+    h = np.where(h == 0, 1e-300, h)
+    k = np.where(k == 0, 1e-300, k)
+    root = np.sqrt((1.0 - rho) * (1.0 + rho))
+    prob = (0.5 * (ndtr(h) + ndtr(k))
+            - owens_t(h, (k - rho * h) / (h * root))
+            - owens_t(k, (h - rho * k) / (k * root))
+            - np.where((h > 0) == (k > 0), 0.0, 0.5))
+    return np.log(np.clip(prob, 1e-300, 1.0))
+
+
+def _xlimit_gaussian_log_like(intercept, slope, sigma_int, limits, x_hyper):
+    """Likelihood of X-limit points under the Gaussian X prior, in closed form.
+
+    An upper limit contributes P(X_obs < limit, Y) and a lower limit
+    P(X_obs > limit, Y). For each pair of mixture components, observed X and Y
+    are jointly Gaussian, so X errors, intrinsic scatter and the X prior are all
+    included exactly.
+    """
+    if limits is None:
+        return 0.0
+    mu, tau = x_hyper
+    mix = limits['mixtures']
+    x_m, x_s = mix['x_means'][:, :, None], mix['x_stds'][:, :, None]
+    y_m, y_s = mix['y_means'][:, None, :], mix['y_stds'][:, None, :]
+    x_sd = np.hypot(tau, x_s)
+    y_sd = np.sqrt((slope * tau) ** 2 + y_s ** 2 + sigma_int ** 2)
+    rho = slope * tau ** 2 / (x_sd * y_sd)
+
+    # Signs turn P(X > limit) into the CDF of the reflected variable.
+    x_sign = np.where(limits['x_upper'], 1.0, -1.0)[:, None, None]
+    x_z = x_sign * (limits['x_obs'][:, None, None] - mu - x_m) / x_sd
+    y_z = (limits['y_obs'][:, None, None] - intercept - slope * mu - y_m) / y_sd
+    rho = x_sign * rho
+
+    log_prob = (-0.5 * np.log(2.0 * np.pi) - np.log(y_sd) - 0.5 * y_z ** 2
+                + log_ndtr((x_z - rho * y_z) / np.sqrt((1.0 - rho) * (1.0 + rho))))
+    for mask, y_sign in ((limits['y_upper'], 1.0), (limits['y_lower'], -1.0)):
+        if mask is not None and np.any(mask):
+            log_prob = np.where(mask[:, None, None],
+                                _log_bivariate_normal_cdf(x_z, y_sign * y_z, y_sign * rho),
+                                log_prob)
+    log_w = mix['x_log_weights'][:, :, None] + mix['y_log_weights'][:, None, :]
+    return float(np.sum(logsumexp(log_w + log_prob, axis=(1, 2))))
 
 
 _HERMITE_NODES, _HERMITE_WEIGHTS = np.polynomial.hermite.hermgauss(20)
@@ -293,7 +343,11 @@ def log_probability(theta, ctx):
             ctx['detect_mixtures'],
             ctx['y_upper_mask'], ctx['y_lower_mask'], x_hyper,
         )
-        ll += _xlimit_log_like(intercept, slope, sigma_int, ctx['xlim_data'], x_hyper)
+        if x_hyper is None:
+            ll += _xlimit_log_like(intercept, slope, sigma_int, ctx['xlim_data'])
+        else:
+            ll += _xlimit_gaussian_log_like(intercept, slope, sigma_int,
+                                            ctx['xlim_data'], x_hyper)
 
     if not np.isfinite(ll):
         return -np.inf
@@ -415,8 +469,9 @@ def bayesian_regression(
         Asymmetric Y errors, with the same meaning as the X errors.
         Ignored when ``y_likelihood`` is set.
     x_upper_limits, x_lower_limits : array-like of bool, optional
-        Masks for X censoring. Now supported in the marginalized path via
-        per-point 1D trapezoidal quadrature over latent X_true.
+        Masks for X censoring. ``x`` holds the limit, and the X errors describe
+        the measurement error that the point would have at the limit. Use small
+        errors for a limit that is an exact bound on the true value.
     y_upper_limits, y_lower_limits : array-like of bool, optional
         Masks for Y censoring (standard censored-likelihood treatment).
     error_dist : AsymmetricError, optional
@@ -430,14 +485,16 @@ def bayesian_regression(
         Either ``(lo, hi)`` for a uniform prior (back-compatible default),
         ``("uniform", lo, hi)``, or ``("half_cauchy", scale)``.
     x_quad_n : int
-        Quadrature nodes per X-limit point.
+        Quadrature nodes per X-limit point. Used only with ``x_prior="flat"``.
     x_quad_range : tuple of (float, float), optional
         ``(x_min, x_max)`` integration window for X_true at X-limit points.
+        Used only with ``x_prior="flat"``.
         Default derived from detections with a span margin, expanded to include limits.
     x_prior : {"gaussian", "flat"}
         Prior on latent X_true. ``"gaussian"`` fits the mean and width of the
         X distribution along with the line. ``"flat"`` reproduces the earlier
-        behaviour, which biases the slope toward zero when X errors matter.
+        behaviour, which biases the slope toward zero when X errors matter
+        and treats X limits as exact bounds, ignoring their X errors.
 
     Returns
     -------
@@ -544,12 +601,35 @@ def bayesian_regression(
     y_noise_low, y_noise_high = y_err_upper, y_err_lower
 
     # Build X-limit data + xlim_mask
-    xlim_data, xlim_mask = _build_xlimit_data(
-        x, y, x_upper_mask, x_lower_mask,
-        y_noise_low, y_noise_high, error_dist,
-        x_quad_n, x_quad_range,
-        y_upper_limits=y_upper_mask, y_lower_limits=y_lower_mask,
-    )
+    if x_prior == "flat":
+        xlim_data, xlim_mask = _build_xlimit_data(
+            x, y, x_upper_mask, x_lower_mask,
+            y_noise_low, y_noise_high, error_dist,
+            x_quad_n, x_quad_range,
+            y_upper_limits=y_upper_mask, y_lower_limits=y_lower_mask,
+        )
+    else:
+        if x_quad_range is not None:
+            warnings.warn('x_quad_range is used only with x_prior="flat"', RuntimeWarning)
+        xlim_mask = np.zeros(n_data, dtype=bool)
+        for mask in (x_upper_mask, x_lower_mask):
+            if mask is not None:
+                xlim_mask |= mask
+        xlim_data = None
+        if np.any(xlim_mask):
+            xlim_data = {
+                'n_xlim': int(np.sum(xlim_mask)),
+                'x_obs': x[xlim_mask],
+                'y_obs': y[xlim_mask],
+                'x_upper': (np.zeros(n_data, dtype=bool) if x_upper_mask is None
+                            else x_upper_mask)[xlim_mask],
+                'y_upper': None if y_upper_mask is None else y_upper_mask[xlim_mask],
+                'y_lower': None if y_lower_mask is None else y_lower_mask[xlim_mask],
+                'mixtures': precompute_mixtures(
+                    x_noise_low[xlim_mask], x_noise_high[xlim_mask],
+                    y_noise_low[xlim_mask], y_noise_high[xlim_mask],
+                    error_dist=error_dist),
+            }
     detect_mask = ~xlim_mask
 
     if show_progress:

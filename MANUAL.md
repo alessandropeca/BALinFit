@@ -251,8 +251,8 @@ bayesian_regression(
     prior_sigma_int=(0, 10),        # Uniform (lo, hi), ("uniform", lo, hi),
                                     # or ("half_cauchy", scale)
     x_min=None, x_max=None,         # Plot range
-    x_quad_n=21,                    # Quadrature nodes per X-limit point
-    x_quad_range=None,              # Integration window for X_true at X limits
+    x_quad_n=21,                    # X-limit quadrature nodes (flat X prior only)
+    x_quad_range=None,              # X-limit integration window (flat X prior only)
     show_progress=True,
     make_corner=True,              # Create a corner plot
     random_seed=None,
@@ -390,10 +390,10 @@ its posterior follows the specified prior.
 
 ### X and Y Limits in the Marginalized Path
 
-Boolean masks identify upper and lower limits. X-limit points use bounded
-trapezoidal integration over the permitted latent X interval. Y limits,
-including those on X-limit points, use the CDF or survival function of the
-convolved Gaussian components. Detection points use the analytic mixture.
+Boolean masks identify upper and lower limits. Put the limit itself in `x` or
+`y`. The errors at that point describe the measurement error it would have at the
+limit, so a point can lie slightly beyond an X or Y limit. Use very small errors if
+the limit is an exact bound on the true value.
 
 ```python
 x_upper_limits = np.zeros(len(x), dtype=bool)
@@ -402,15 +402,21 @@ x_upper_limits[-1] = True
 results = bayesian_regression(
     x, y, x_err_lower, x_err_upper, y_err_lower, y_err_upper,
     x_upper_limits=x_upper_limits,
-    x_quad_n=41,
-    x_quad_range=(-5.0, 10.0),
 )
 ```
 
-The automatic integration range expands the detection range to cover
-limit values. An explicit `x_quad_range` is intersected with each
-permitted interval. An empty intersection raises an error. Check
-sensitivity to the range and `x_quad_n` for data with X limits.
+An X limit says little about how far beyond the limit X lies, so the result
+depends on the assumed X distribution. In 240 simulated datasets with 60 points,
+about 10 of them X limits, the mean slope bias was consistent with zero for
+Gaussian X and -0.16 (true slope 3) for uniform X.
+
+With `x_prior="flat"`, X limits are instead exact bounds on X_true and their X
+errors are ignored. The integral then runs over a bounded window with `x_quad_n`
+nodes. The default window expands the detection range to cover the limits. An
+explicit `x_quad_range` is intersected with each permitted interval, and an empty
+intersection raises an error. This option gave strongly biased slopes in the same
+simulations.
+
 `x_min` and `x_max` control the plotting range.
 
 Both samplers use `random_seed` for reproducibility. Initialization
@@ -626,18 +632,23 @@ survival function (lower), using the convolved component variance.
 
 ### Marginalized Likelihood (X-Limit Points, v0.4)
 
-For an X upper limit at `x_obs[i]` the contribution is
+With the default Gaussian prior, an X upper limit `L` contributes
+`P(X_obs < L, Y_obs)`. For each pair of components, observed X and Y are jointly
+Gaussian with means `μ_x + μᵢˣ` and `α + β·μ_x + μⱼʸ`, variances
+`τ_x² + (σᵢˣ)²` and `β²·τ_x² + (σⱼʸ)² + σ_int²`, and covariance `β·τ_x²`. The
+contribution is the Y density times the conditional normal CDF of X, or a
+bivariate normal CDF if Y is also a limit. Lower limits use the opposite tail.
+
+With a flat prior, the contribution for an upper limit at `x_obs[i]` is
 
 ```
 P_i = ∫_{x_lo}^{x_obs[i]}  Σⱼ wⱼʸ · N(Y_obs[i] | α + β·X_true + μⱼʸ,
                                        (σⱼʸ)² + σ_int²)  dX_true
 ```
 
-approximated by trapezoidal quadrature on `x_quad_n` nodes. The Gaussian X
-prior multiplies the integrand by `N(X_true | μ_x, τ_x²)`. X lower
+approximated by trapezoidal quadrature on `x_quad_n` nodes. X lower
 limits use the interval `[x_obs[i], x_hi]`. The total log-likelihood
-is the sum of the analytic detection contributions and the numerical
-X-limit contributions.
+is the sum of the detection and X-limit contributions.
 
 ### Count Likelihoods
 

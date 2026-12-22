@@ -14,7 +14,7 @@ If you use this software, please [cite our paper (Peca+25b)](https://ui.adsabs.h
 - Upper and lower limits in X and Y
 - Fitted intrinsic scatter
 - Outlier-robust error models (Student-t, Laplace, outlier mixture)
-- Poisson and exponential likelihoods for Y
+- Poisson and exponential likelihoods for Y (experimental)
 
 ---
 

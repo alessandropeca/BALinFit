@@ -366,7 +366,11 @@ into four probability bins and use each bin's mean variance. A finite
 Gaussian mixture cannot reproduce the exact far tails. The outlier mixture
 averages the two input scales and is itself a Gaussian mixture.
 
-### Count and Positive-Y Likelihoods
+### Count and Positive-Y Likelihoods (Experimental)
+
+**These fits can be strongly biased when the X distribution is far from
+Gaussian**, for example skewed, and X errors are large. Test them on simulated
+data like yours before relying on them.
 
 Use `y_likelihood` for integer counts or non-negative continuous Y values.
 The rate is `intercept + slope * X_true`. Y error arrays are ignored.
@@ -382,9 +386,8 @@ results = bayesian_regression(
 ```
 
 For continuous observations, pass `y_likelihood=Exponential()`.
-The fitter integrates over X measurement noise using 20-point
-Gauss-Hermite quadrature for each X component. Nodes with nonpositive
-rates contribute zero likelihood mass. X and Y limits are rejected with
+The fitter integrates numerically over X measurement noise. Nonpositive
+rates have zero probability. X and Y limits are rejected with
 count likelihoods. Intrinsic scatter does not enter this likelihood, so
 its posterior follows the specified prior.
 
@@ -653,9 +656,9 @@ is the sum of the detection and X-limit contributions.
 ### Count Likelihoods
 
 When `y_likelihood` is set, the rate is `λ(X_true) = α + β·X_true`.
-For each X Gaussian component, integrate the likelihood over
-`X_true = X_obs − noise` using 20-point Gauss-Hermite quadrature.
-Nonpositive-rate nodes contribute zero mass. The intrinsic-scatter
+For each X Gaussian component, the likelihood is integrated numerically
+over the positive rates only (Gauss-Legendre quadrature); the rest of the
+component has zero probability. The intrinsic-scatter
 parameter does not enter the count likelihood and remains governed by
 its prior. Limits are unsupported in this mode.
 

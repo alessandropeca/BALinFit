@@ -980,14 +980,16 @@ def bayesian_regression(x, y, x_err_lower, x_err_upper,
     try:
         tau = sampler.get_autocorr_time(quiet=True)
         if show_progress:
-            print(f"Autocorrelation time (global params): {tau[:3]}")
-        if np.any(n_steps < 50 * tau[:3]):
+            print(f"Autocorrelation time (line params): {tau[:3]}, "
+                  f"longest of all params: {np.max(tau):.0f}")
+        # Latent X values and the X prior must converge too. A NaN time also fails.
+        if not np.all(n_steps > 50 * tau):
             converged = False
-            warnings.warn(
-                f"MCMC may not be converged. Consider increasing n_steps to "
-                f"at least {int(50 * np.max(tau[:3]))}.",
-                RuntimeWarning
-            )
+            longest = np.max(tau)
+            advice = (f"Consider increasing n_steps to at least {int(np.ceil(50 * longest))}."
+                      if np.isfinite(longest) else
+                      "The autocorrelation time of some parameters is undefined.")
+            warnings.warn(f"MCMC may not be converged. {advice}", RuntimeWarning)
     except emcee.autocorr.AutocorrError:
         tau = None
         converged = None

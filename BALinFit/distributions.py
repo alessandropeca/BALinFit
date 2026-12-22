@@ -372,7 +372,11 @@ class CountLikelihood:
     which is enforced by rejecting samples with non-positive rate at any
     data point).
 
+    Count likelihoods are experimental: fits can be strongly biased when the X
+    distribution is far from Gaussian.
+
     Implementations provide ``log_likelihood(y, lam)``. They may also provide
+    ``initial_rate(y)``, a typical positive rate used to start the sampler, and
     ``log_cdf(y, lam)`` and ``log_sf(y, lam)`` for Y censoring.
     """
 
@@ -381,6 +385,11 @@ class CountLikelihood:
 
     def log_likelihood(self, y, lam):
         raise NotImplementedError
+
+    def initial_rate(self, y):
+        """Typical positive rate for the data, used to start the sampler."""
+        mean = float(np.mean(y))
+        return mean if mean > 0 else 0.5 / len(y)
 
     def log_cdf(self, y, lam):
         raise NotImplementedError
@@ -423,6 +432,10 @@ class Exponential(CountLikelihood):
         y = np.asarray(y, dtype=np.float64)
         lam = np.asarray(lam, dtype=np.float64)
         return np.log(lam) - lam * y
+
+    def initial_rate(self, y):
+        mean = float(np.mean(y))
+        return 1.0 / mean if mean > 0 else 1.0
 
     def log_cdf(self, y, lam):
         y = np.asarray(y, dtype=np.float64)

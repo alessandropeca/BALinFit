@@ -15,7 +15,7 @@ from BALinFit.bayes_linfit_hierarchical import (
 )
 from BALinFit.bayes_linfit_marginalized import (
     _count_log_like, _detection_log_like, _log_bivariate_normal_cdf,
-    _prepare_count_quadrature, _xlimit_gaussian_log_like,
+    _latent_x_given_obs, _xlimit_gaussian_log_like,
 )
 
 FITTERS = [bayesian_regression, bayesian_regression_hierarchical]
@@ -51,8 +51,8 @@ def test_count_likelihood_matches_integral_over_latent_x():
     mix = precompute_mixtures([0.5], [0.2], [0.1], [0.1])
     expected = quad(lambda t: norm.pdf(t, *HYPER) * mixture_pdf(mix, "x", x - t)
                     * poisson.pmf(y, 10 + 2 * t), -4, 8, points=[x], epsabs=1e-13, limit=200)[0]
-    quadrature = _prepare_count_quadrature(np.array([x]), mix, HYPER)
-    actual = _count_log_like(10.0, 2.0, np.array([y]), Poisson(), quadrature)
+    latent_x = _latent_x_given_obs(np.array([x]), mix, HYPER)
+    actual = _count_log_like(10.0, 2.0, np.array([y]), Poisson(), latent_x)
     assert actual == pytest.approx(np.log(expected), abs=1e-7)
 
 
@@ -141,6 +141,38 @@ def test_gaussian_x_prior_removes_slope_attenuation():
 
     assert slope(False) < 2.7
     assert slope(True) == pytest.approx(3.0, abs=0.1)
+
+
+@pytest.mark.parametrize("rho", [-0.9, 0.0, 0.9, 0.99999])
+def test_bivariate_normal_cdf_tails(rho):
+    root = np.sqrt(1 - rho**2)
+    for h, k in ((-9.0, 1.0), (-8.0, -8.0), (4.0, -8.0), (-30.0, 2.0)):
+        if rho < 0 and h + k < -12:
+            continue  # too small for the reference integral
+        # Scale by the density at the peak so the reference integral stays in range.
+        peak = min(h, rho * k if k < 0 else 0.0)
+
+        def log_f(z):
+            return norm.logpdf(z) + norm.logcdf((k - rho * z) / root)
+
+        shift = max(log_f(z) for z in np.linspace(peak - 1, min(h, peak + 1), 2001))
+        breaks = [z for z in (peak, k / rho if rho else 0.0) if peak - 9 < z < min(h, peak + 9)]
+        total = quad(lambda z: np.exp(log_f(z) - shift), peak - 9, min(h, peak + 9),
+                     points=breaks or None, epsabs=1e-12, limit=500)[0]
+        assert _log_bivariate_normal_cdf(h, k, rho) == pytest.approx(shift + np.log(total), abs=5e-3)
+
+
+@pytest.mark.parametrize("y_upper", [True, False])
+def test_x_limit_with_nearly_exact_data_is_finite(y_upper):
+    # Correlation rounds to one; the limit is then P(X < 0) = 1/2 for a Y limit.
+    for err in (1e-7, 1e-9, 1e-11):
+        mix = precompute_mixtures([err], [err], [err], [err])
+        limits = dict(mixtures=mix, x_obs=np.zeros(1), y_obs=np.zeros(1),
+                      x_upper=np.array([True]), y_upper=np.array([y_upper]), y_lower=None)
+        value = _xlimit_gaussian_log_like(0.0, 1.0, err, limits, (0.0, 1.0))
+        assert np.isfinite(value)
+        if y_upper:
+            assert value == pytest.approx(np.log(0.5), abs=1e-5)
 
 
 def test_x_limits_do_not_bias_slope():

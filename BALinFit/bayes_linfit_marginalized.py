@@ -31,7 +31,7 @@ import emcee
 import warnings
 
 from .bayes_linfit_hierarchical import (
-    _prior_bounds, _initialize_globals, _prepare_walkers, _validate_mcmc,
+    _draw_in_bounds, _prior_bounds, _initialize_globals, _prepare_walkers, _validate_mcmc,
     _x_prior_bounds, _initialize_x_prior, _log_prior_x_hyper,
 )
 from .distributions import (
@@ -189,21 +189,71 @@ def _xlimit_log_like(intercept, slope, sigma_int, xlim_data):
     return float(np.sum(logsumexp(log_terms, axis=(1, 2))))
 
 
-def _log_bivariate_normal_cdf(h, k, rho):
+_GAUSS_NODES, _GAUSS_WEIGHTS = np.polynomial.legendre.leggauss(40)
+
+
+def _log_integral(log_f, lower, upper, passes):
+    """Log of the integral of exp(log_f(z)) between arrays of finite limits.
+
+    ``log_f`` takes nodes on a new last axis. Each pass before the last narrows the
+    interval to the nodes that contribute, so narrow peaks are resolved. Empty
+    intervals give -inf.
+    """
+    for remaining in range(passes - 1, -1, -1):
+        half = 0.5 * (upper - lower)
+        nodes = lower[..., None] + half[..., None] * (1.0 + _GAUSS_NODES)
+        values = log_f(nodes)
+        top = np.max(values, axis=-1, keepdims=True)
+        if remaining == 0:
+            break
+        keep = values > top - 40.0
+        first = np.argmax(keep, axis=-1)
+        last = keep.shape[-1] - 1 - np.argmax(keep[..., ::-1], axis=-1)
+        edges = np.concatenate([lower[..., None], nodes, upper[..., None]], axis=-1)
+        lower = np.take_along_axis(edges, first[..., None], axis=-1)[..., 0]
+        upper = np.take_along_axis(edges, last[..., None] + 2, axis=-1)[..., 0]
+    with np.errstate(divide='ignore'):
+        top = np.where(np.isfinite(top), top, 0.0)
+        return top[..., 0] + np.log(half * (np.exp(values - top) @ _GAUSS_WEIGHTS))
+
+
+def _log_bivariate_normal_cdf(h, k, rho, root=None):
     """Log P(Z1 < h, Z2 < k) for standard normals with correlation rho.
 
-    Uses Owen's (1956) formula. Absolute precision is about 1e-16, so far
-    tails are floored.
+    Uses Owen's (1956) formula, and direct integration in the tails where that
+    formula loses precision. ``root`` is sqrt(1 - rho**2); pass it when rho is
+    too close to one to compute it accurately.
     """
+    if root is None:
+        root = np.sqrt((1.0 - rho) * (1.0 + rho))
+    h, k, rho, root = np.broadcast_arrays(*(np.asarray(v, dtype=float)
+                                            for v in (h, k, rho, root)))
     # Owen's slopes divide by h and k; a tiny offset gives the correct limit at zero.
     h = np.where(h == 0, 1e-300, h)
     k = np.where(k == 0, 1e-300, k)
-    root = np.sqrt((1.0 - rho) * (1.0 + rho))
-    prob = (0.5 * (ndtr(h) + ndtr(k))
-            - owens_t(h, (k - rho * h) / (h * root))
-            - owens_t(k, (h - rho * k) / (k * root))
-            - np.where((h > 0) == (k > 0), 0.0, 0.5))
-    return np.log(np.clip(prob, 1e-300, 1.0))
+    with np.errstate(over='ignore'):
+        prob = (0.5 * (ndtr(h) + ndtr(k))
+                - owens_t(h, (k - rho * h) / (h * root))
+                - owens_t(k, (h - rho * k) / (k * root))
+                - np.where((h > 0) == (k > 0), 0.0, 0.5))
+    tail = ~(prob > 1e-9)
+    result = np.asarray(np.log(np.where(tail, 1.0, np.minimum(prob, 1.0))))
+    if np.any(tail):
+        h, k, rho, root = h[tail], k[tail], rho[tail], root[tail]
+        # The integrand over Z1 decays at least as fast as a unit normal from its peak.
+        peak = np.minimum(h, np.where(k < 0, rho * k, 0.0))
+
+        def log_f(z):
+            return (-0.5 * np.log(2.0 * np.pi) - 0.5 * z ** 2
+                    + log_ndtr((k[:, None] - rho[:, None] * z) / root[:, None]))
+
+        # Split where the second factor switches on, which is abrupt when rho is near one.
+        lower, upper = peak - 9.0, np.minimum(h, peak + 9.0)
+        with np.errstate(divide='ignore', over='ignore'):
+            split = np.clip(np.where(rho == 0, 0.0, k / rho), lower, upper)
+        result[tail] = np.logaddexp(_log_integral(log_f, lower, split, passes=5),
+                                    _log_integral(log_f, split, upper, passes=5))
+    return result
 
 
 def _xlimit_gaussian_log_like(intercept, slope, sigma_int, limits, x_hyper):
@@ -221,8 +271,11 @@ def _xlimit_gaussian_log_like(intercept, slope, sigma_int, limits, x_hyper):
     x_m, x_s = mix['x_means'][:, :, None], mix['x_stds'][:, :, None]
     y_m, y_s = mix['y_means'][:, None, :], mix['y_stds'][:, None, :]
     x_sd = np.hypot(tau, x_s)
-    y_sd = np.sqrt((slope * tau) ** 2 + y_s ** 2 + sigma_int ** 2)
+    y_noise = np.hypot(y_s, sigma_int)
+    y_sd = np.hypot(slope * tau, y_noise)
     rho = slope * tau ** 2 / (x_sd * y_sd)
+    # sqrt(1 - rho**2), written so that it stays accurate when rho rounds to one.
+    root = np.hypot(tau * y_noise, x_s * y_sd) / (x_sd * y_sd)
 
     # Signs turn P(X > limit) into the CDF of the reflected variable.
     x_sign = np.where(limits['x_upper'], 1.0, -1.0)[:, None, None]
@@ -231,43 +284,57 @@ def _xlimit_gaussian_log_like(intercept, slope, sigma_int, limits, x_hyper):
     rho = x_sign * rho
 
     log_prob = (-0.5 * np.log(2.0 * np.pi) - np.log(y_sd) - 0.5 * y_z ** 2
-                + log_ndtr((x_z - rho * y_z) / np.sqrt((1.0 - rho) * (1.0 + rho))))
+                + log_ndtr((x_z - rho * y_z) / root))
     for mask, y_sign in ((limits['y_upper'], 1.0), (limits['y_lower'], -1.0)):
         if mask is not None and np.any(mask):
             log_prob = np.where(mask[:, None, None],
-                                _log_bivariate_normal_cdf(x_z, y_sign * y_z, y_sign * rho),
+                                _log_bivariate_normal_cdf(x_z, y_sign * y_z,
+                                                          y_sign * rho, root),
                                 log_prob)
     log_w = mix['x_log_weights'][:, :, None] + mix['y_log_weights'][:, None, :]
     return float(np.sum(logsumexp(log_w + log_prob, axis=(1, 2))))
 
 
-_HERMITE_NODES, _HERMITE_WEIGHTS = np.polynomial.hermite.hermgauss(20)
+def _count_log_like(intercept, slope, y_obs, y_likelihood, latent_x):
+    """Marginalize the rate over X errors by numerical integration.
 
-
-def _prepare_count_quadrature(x_obs, mixtures, x_hyper=None):
-    """Return X nodes and log weights of 20-node Hermite rules per component."""
-    x_log_w, x_m, x_s = _latent_x_given_obs(x_obs, mixtures, x_hyper)
-    x_nodes = x_m[:, :, None] + np.sqrt(2.0) * x_s[:, :, None] * _HERMITE_NODES
-    log_w = (x_log_w[:, :, None]
-             + np.log(_HERMITE_WEIGHTS / np.sqrt(np.pi))[None, None, :])
-    return x_nodes, log_w
-
-
-def _count_log_like(intercept, slope, y_obs, y_likelihood, quadrature):
-    """Marginalize the rate over X errors using Gauss-Hermite quadrature.
-
-    Nodes with invalid rates contribute zero probability without changing
-    the weights of the remaining nodes. Intrinsic scatter is unused.
+    ``latent_x`` holds the components from ``_latent_x_given_obs``. For likelihoods
+    that need a positive rate, only positive rates are integrated, so the rest of
+    the X distribution contributes zero probability. Intrinsic scatter is unused.
     """
-    x_nodes, log_w = quadrature
-    lam = intercept + slope * x_nodes
-    valid = np.isfinite(lam)
+    log_w, x_m, x_s = latent_x
+    mean = intercept + slope * x_m
+    # The sign of the slope does not matter because each component is symmetric.
+    std = np.maximum(np.abs(slope) * x_s, 1e-300)
+    lower, upper = np.full(mean.shape, -9.0), np.full(mean.shape, 9.0)
     if y_likelihood.positive_rate_required:
-        valid &= lam > 0
-    safe_lam = np.where(valid, lam, 1.0)
-    log_prob = y_likelihood.log_likelihood(y_obs[:, None, None], safe_lam)
-    log_terms = np.where(valid, log_w + log_prob, -np.inf)
-    return float(np.sum(logsumexp(log_terms, axis=(1, 2))))
+        with np.errstate(over='ignore'):
+            lower = np.clip(-mean / std, -9.0, 9.0)
+
+    def log_f(z):
+        rate = mean[..., None] + std[..., None] * z
+        valid = np.isfinite(rate)
+        if y_likelihood.positive_rate_required:
+            valid &= rate > 0
+        log_prob = y_likelihood.log_likelihood(y_obs[:, None, None],
+                                               np.where(valid, rate, 1.0))
+        return np.where(valid, log_prob - 0.5 * z ** 2 - 0.5 * np.log(2.0 * np.pi), -np.inf)
+
+    log_prob = _log_integral(log_f, lower, upper, passes=2)
+    return float(np.sum(logsumexp(log_w + log_prob, axis=1)))
+
+
+def _initialize_count_line(size, x, y, y_likelihood, prior_intercept, prior_slope, rng):
+    """Draw lines with a nearly constant positive rate over the observed X range."""
+    rate = y_likelihood.initial_rate(y)
+    offset = x - np.mean(x)
+    reach = np.max(np.abs(offset))
+    slope = _draw_in_bounds(0.0, 0.2 * rate / reach if reach > 0 else 0.1,
+                            prior_slope, size, rng)
+    # Raise the line if the slope prior would make the rate negative.
+    lowest = np.min(slope[:, None] * offset, axis=1)
+    center = np.maximum(rate * np.exp(0.1 * rng.standard_normal(size)), 0.1 * rate - lowest)
+    return center - slope * np.mean(x), slope
 
 
 # =============================================================================
@@ -330,12 +397,12 @@ def log_probability(theta, ctx):
 
     ll = 0.0
     if ctx['y_likelihood'] is not None:
-        quadrature = ctx['count_quadrature']
+        latent_x = ctx['latent_x_flat']
         if x_hyper is not None:
-            quadrature = _prepare_count_quadrature(
+            latent_x = _latent_x_given_obs(
                 ctx['x_obs'], ctx['detect_mixtures'], x_hyper)
         ll += _count_log_like(intercept, slope, ctx['y_obs'],
-                              ctx['y_likelihood'], quadrature)
+                              ctx['y_likelihood'], latent_x)
     else:
         ll += _detection_log_like(
             intercept, slope, sigma_int,
@@ -657,8 +724,8 @@ def bayesian_regression(
         'y_obs': y[detect_mask],
         'detect_mixtures': detect_mixtures,
         'x_prior_bounds': x_prior_bounds,
-        'count_quadrature': (None if y_likelihood is None else
-                             _prepare_count_quadrature(x[detect_mask], detect_mixtures)),
+        'latent_x_flat': (None if y_likelihood is None else
+                          _latent_x_given_obs(x[detect_mask], detect_mixtures)),
         'y_upper_mask': y_upper_det,
         'y_lower_mask': y_lower_det,
         'y_likelihood': y_likelihood,
@@ -688,12 +755,20 @@ def bayesian_regression(
         return np.hstack([pos, _initialize_x_prior(
             size, x, x_err_lower, x_err_upper, x_prior_bounds, rng, detect_mask)])
 
+    def redraw_invalid(size):
+        # A straight-line fit to counts can give negative rates.
+        pos = redraw(size)
+        if y_likelihood is not None and y_likelihood.positive_rate_required:
+            pos[:, 0], pos[:, 1] = _initialize_count_line(
+                size, x, y, y_likelihood, prior_intercept, prior_slope, rng)
+        return pos
+
     pos = redraw(n_walkers)
     sampler = emcee.EnsembleSampler(
         n_walkers, n_dim, log_probability, args=(ctx,)
     )
     sampler.random_state = np.random.RandomState(rng.integers(0, 2**32, dtype=np.uint32)).get_state()
-    pos = _prepare_walkers(sampler, pos, redraw)
+    pos = _prepare_walkers(sampler, pos, redraw_invalid)
     sampler.run_mcmc(pos, n_steps, progress=show_progress)
     acc_frac = float(np.mean(sampler.acceptance_fraction))
     if not np.isfinite(acc_frac) or acc_frac <= 0:

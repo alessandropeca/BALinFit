@@ -5,11 +5,14 @@ Two implementations are available:
 
 - Marginalized (default): integrates latent X_true analytically via a
   Gaussian mixture approximation of the chosen error family.
-  Three parameters (intercept, slope, sigma_int), fast and scalable.
-  Supports X and Y limits, pluggable error families, and count likelihoods.
+  Five parameters: intercept, slope, sigma_int, and the mean and width of the
+  X distribution. Fast and scalable. Supports X and Y limits, pluggable error
+  families, and (experimental) count likelihoods.
 
 - Hierarchical: samples latent X_true for each data point. More parameters
-  (3 + N), slower; uses the split-normal distribution and supports X limits.
+  (5 + N), slower; uses the split-normal distribution and supports X limits.
+
+With ``x_prior="flat"`` both fitters have two parameters fewer.
 """
 
 from .bayes_linfit_marginalized import (

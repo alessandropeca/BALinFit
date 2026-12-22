@@ -12,7 +12,7 @@ from BALinFit import (
 )
 from BALinFit.bayes_linfit_marginalized import (
     _build_xlimit_data, _count_log_like, _detection_log_like,
-    _gaussian_component_log_prob, _prepare_count_quadrature,
+    _gaussian_component_log_prob, _latent_x_given_obs,
     _xlimit_log_like,
 )
 
@@ -114,9 +114,7 @@ def test_poisson_symmetric_x_error_changes_likelihood():
     values = []
     for err in (narrow, wide):
         mix = precompute_mixtures(err, err, err, err)
-        quadrature = _prepare_count_quadrature(x, mix)
-        assert np.exp(quadrature[1]).sum() == pytest.approx(1.)
-        values.append(_count_log_like(3., .75, y, Poisson(), quadrature))
+        values.append(_count_log_like(3., .75, y, Poisson(), _latent_x_given_obs(x, mix)))
     assert values[1] > values[0]
     assert values[1] == pytest.approx(-(3. + .75) + .5 * (.75 * .6) ** 2, abs=1e-10)
 
@@ -125,8 +123,7 @@ def test_count_asymmetric_error_sign_matches_numerical_integral():
     x = np.array([1.25])
     y = np.array([2.])
     mix = precompute_mixtures([.2], [.8], [.1], [.1])
-    quadrature = _prepare_count_quadrature(x, mix)
-    actual = _count_log_like(8., .75, y, Poisson(), quadrature)
+    actual = _count_log_like(8., .75, y, Poisson(), _latent_x_given_obs(x, mix))
 
     def integrate(sign):
         total = 0.
@@ -143,18 +140,35 @@ def test_count_asymmetric_error_sign_matches_numerical_integral():
     assert abs(actual - integrate(1)) > .01
 
 
-def test_invalid_rate_nodes_have_zero_mass_without_renormalization():
+def test_negative_rates_have_zero_probability():
+    # Zero counts with rate ~ N(a, 1): the integral over positive rates is analytic.
     x = np.array([0.])
-    err = np.array([1.])
-    mix = precompute_mixtures(err, err, err, err)
-    quadrature = _prepare_count_quadrature(x, mix)
-    nodes, log_weights = quadrature
-    valid = nodes > 0
-    expected = np.sum(np.exp(log_weights[valid] - nodes[valid]))
-    actual = _count_log_like(0., 1., np.array([0.]), Poisson(), quadrature)
-    assert np.exp(actual) == pytest.approx(expected)
-    assert np.exp(actual) < .5
-    assert _count_log_like(-100., 0., np.array([0.]), Poisson(), quadrature) == -np.inf
+    latent_x = (np.zeros((1, 1)), np.zeros((1, 1)), np.ones((1, 1)))
+    for a in (-3., .34, .35, .36, 1., 5.):
+        for slope in (1., -1.):
+            actual = _count_log_like(a, slope, x, Poisson(), latent_x)
+            assert actual == pytest.approx(.5 - a + log_ndtr(a - 1.), abs=1e-8)
+    assert _count_log_like(-100., 0., x, Poisson(), latent_x) == -np.inf
+
+
+def test_count_likelihood_resolves_large_counts():
+    # The Poisson peak is much narrower than the rate distribution.
+    y, center, width = 10000., 8000., 3000.
+    latent_x = (np.zeros((1, 1)), np.full((1, 1), center), np.full((1, 1), width))
+    expected = quad(lambda r: poisson.pmf(y, r) * norm.pdf(r, center, width),
+                    8800, 11200, points=[y], epsabs=0, epsrel=1e-11, limit=200)[0]
+    actual = _count_log_like(0., 1., np.array([y]), Poisson(), latent_x)
+    assert actual == pytest.approx(np.log(expected), abs=1e-7)
+
+
+def test_count_fit_starts_when_the_straight_line_goes_negative():
+    x, err = np.arange(5.), np.full(5, .01)
+    r = bayesian_regression(x, [0, 0, 0, 0, 10], err, err, y_likelihood=Poisson(),
+                            n_steps=1500, burn_in=500, show_progress=False, make_corner=False,
+                            random_seed=1)
+    a, b = r["samples"][:, 0], r["samples"][:, 1]
+    assert np.all(a + 4 * b > 0)
+    assert 2 < np.median(a + 4 * b) < 12
 
 
 @pytest.mark.parametrize("key", ["x_upper_limits", "x_lower_limits",

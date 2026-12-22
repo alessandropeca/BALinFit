@@ -19,10 +19,11 @@ development copies of the unreleased v0.4.
   `SplitLaplace()` and `OutlierMixture(P_bad, sigma_bad_factor)` from Hogg, Bovy
   & Lang 2010 §3. Student-t and Laplace are approximated with four variance
   bins; the outlier mixture is exact.
-- **Count and positive-Y likelihoods** via `y_likelihood=`: `Poisson()` and
-  `Exponential()`, with rate `intercept + slope * X_true`. They integrate over X
-  errors with 20-point Gauss-Hermite quadrature. Y errors and `sigma_int` are
-  not used, limits are rejected, and nonpositive rates have zero probability.
+- **Count and positive-Y likelihoods (experimental)** via `y_likelihood=`:
+  `Poisson()` and `Exponential()`, with rate `intercept + slope * X_true`. They
+  integrate numerically over X errors and positive rates. Y errors and `sigma_int`
+  are not used, and limits are rejected. Fits can be strongly biased when X is
+  far from Gaussian and X errors are large.
 - **X limits in the marginalized fitter**, which previously ignored them. They
   include the X error of the limit point in closed form. With
   `x_prior="flat"` they are exact bounds integrated numerically, controlled by
@@ -42,6 +43,9 @@ development copies of the unreleased v0.4.
 - **Hierarchical intrinsic scatter.** Scatter was added in quadrature to each side
   of the split-normal error, which shifted the line. It is now convolved with the
   error for detections and for limits with `use_split_normal_for_limits=True`.
+- **Hierarchical convergence check.** It now covers all parameters, including the
+  latent X values and the X distribution, so `converged` can be False where it was
+  True before.
 - **Split-normal survival function.** For `x < mu` it is `1 − 2·w_low·Φ(z_low)`.
   The v0.3.1 formula was too large by `w_low` in the left tail.
 - **Split-normal mixture moments.** The mixture now matches the mean and variance

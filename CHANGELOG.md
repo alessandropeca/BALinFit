@@ -1,155 +1,69 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 (2026-12-22)
 
-- **Corrected the direction of asymmetric errors in both fitters.** Errors now
-  describe where the truth lies relative to the observation (`truth = observed
-  +upper −lower`), as in published values and in the original `bayes_linfit`
-  sampler. The v0.4 development code treated them as the scatter of the
-  measurement around the truth, which mirrors the error bars. Rerun any v0.4 fit that used asymmetric errors.
-  Fits with symmetric errors are unaffected by this item.
-- **Gaussian prior on true X values, now the default in both fitters.** The
-  previous flat prior biased the slope toward zero. In 400 simulated datasets
-  with N=60 the mean slope bias went from -0.148 to +0.024 for a true slope of
-  3. The prior's mean and width are fitted, adding two parameters, so the
-  hierarchical fitter needs four more walkers than before. `samples` keeps its
-  columns; the new ones are in `x_prior_samples`. Use `x_prior="flat"` for the
-  old behaviour.
-- **X errors now apply to X limits in the marginalized fitter.** Limits were
-  treated as exact bounds on the true value. In 240 simulated datasets the mean
-  slope bias went from -0.21 to -0.01 for Gaussian X and from -0.35 to -0.16 for
-  uniform X (true slope 3). The calculation is in closed form, so `x_quad_n` and
-  `x_quad_range` now apply only with `x_prior="flat"`.
-- **Exact intrinsic scatter in the hierarchical fitter.** Scatter was added in
-  quadrature to each side of the split-normal error, which shifted the line.
-  It is now convolved with the error for detections and for limits with
-  `use_split_normal_for_limits=True`.
-- Approximate Student-t and Laplace scale mixtures with four variance bins.
-- Use convolved Gaussian component CDFs and survival functions for Y limits.
-- Expand automatic X integration ranges and validate explicit intersections.
-- Integrate count likelihoods over X noise with 20-point Gauss-Hermite quadrature.
-  Reject limits in count mode and give nonpositive rates zero mass.
-- Seed both samplers and check initialization and stalled sampling.
-- Update the README and manual for the available fitters and likelihoods.
-
-## v0.4.0 (2026-05-19)
+Results change from earlier versions. Rerun fits made with v0.3.x or with
+development copies of v0.4.
 
 ### New Features
 
-- **Pluggable measurement-error families.** A new `BALinFit/distributions.py`
-  module introduces an `AsymmetricError` interface used by the marginalized
-  path via the new `error_dist=` kwarg. Shipped families:
-  - `SplitNormal()` — current default, behaviour identical to v0.3.x.
-  - `SplitStudentT(nu)` — heavier tails, useful for outlier-robust regression.
-    Standard deviations of the 2-Gaussian mixture approximation are inflated
-    by `sqrt(nu/(nu-2))` to match the Student-t variance.
-  - `SplitLaplace()` — sharper peak / heavier tails than Gaussian.
-  - `OutlierMixture(P_bad, sigma_bad_factor)` — Gaussian + broad-Gaussian
-    outlier model from Hogg, Bovy & Lang 2010 §3. Naturally fits the
-    2-component mixture framework exactly (no approximation).
-
-- **Count / positive-Y likelihoods.** A new `CountLikelihood` interface
-  (selected via `y_likelihood=`) lets you model `Y` as a noisy observation
-  from a single-rate family with `lambda = intercept + slope * X_true`,
-  instead of a real-valued measurement with split-style errors:
-  - `Poisson()` — for integer counts; uses the exact Poisson log-PMF.
-  - `Exponential()` — for non-negative continuous Y with exponential noise.
-  When `y_likelihood` is set, `y_err_lower` / `y_err_upper` are not required;
-  `sigma_int` is not used; rates must be positive at every X mixture node.
-
-- **X upper / lower limits in the marginalized path.** Previously the
-  marginalized fitter silently ignored X-limit masks (with a `RuntimeWarning`).
-  v0.4 supports them via per-point 1D trapezoidal quadrature over the
-  latent X_true on a bounded interval. Detection points stay fully
-  analytic; only X-limit points incur a quadrature cost. Controlled by
-  `x_quad_n` (default 21 nodes) and `x_quad_range` (default derived from
-  the detection points with a 1×-span margin).
-
-- **Half-Cauchy hyperprior on `sigma_int`.** `prior_sigma_int=("half_cauchy", scale)`
-  selects the half-Cauchy(0, scale) prior recommended by Gelman 2006 for
-  scale parameters. The previous uniform prior remains the default and is
-  also accepted as `("uniform", lo, hi)` or the back-compatible `(lo, hi)`.
+- **Gaussian prior on true X values, the default in both fitters.** A flat prior
+  biases the slope toward zero. In 400 simulated datasets with N=60 the mean
+  slope bias was -0.148 with the flat prior and +0.024 with the Gaussian one
+  (true slope 3). The prior's mean and width are fitted, adding two parameters,
+  so the hierarchical fitter needs four more walkers than before. `samples`
+  keeps its columns; the new ones are in `x_prior_samples`. Use
+  `x_prior="flat"` for the old behaviour.
+- **Pluggable measurement-error families** in the marginalized fitter via
+  `error_dist=`: `SplitNormal()` (default), `SplitStudentT(nu)`,
+  `SplitLaplace()` and `OutlierMixture(P_bad, sigma_bad_factor)` from Hogg, Bovy
+  & Lang 2010 §3. Student-t and Laplace are approximated with four variance
+  bins; the outlier mixture is exact.
+- **Count and positive-Y likelihoods** via `y_likelihood=`: `Poisson()` and
+  `Exponential()`, with rate `intercept + slope * X_true`. They integrate over X
+  errors with 20-point Gauss-Hermite quadrature. Y errors and `sigma_int` are
+  not used, limits are rejected, and nonpositive rates have zero probability.
+- **X limits in the marginalized fitter**, which previously ignored them. They
+  include the X error of the limit point in closed form. With
+  `x_prior="flat"` they are exact bounds integrated numerically, controlled by
+  `x_quad_n` and `x_quad_range`.
+- **Half-Cauchy prior on `sigma_int`** via
+  `prior_sigma_int=("half_cauchy", scale)`. The uniform prior remains the default.
 
 ### Bug Fixes
 
-- **Fixed wrong `split_normal_logsf` formula for `x < mu`.** The v0.3.1
-  derivation `SF(x<μ) = w_low·2·Φ(-z_low) + w_high` is algebraically
-  incorrect (it overestimates SF by `w_low` in the left tail). The correct
-  identity is `SF(x<μ) = 1 − 2·w_low·Φ(z_low)`. Same fix applied to the
-  Student-t survival function. This bug caused the lower Y-limit
-  contribution to be biased high — affected fits where lower Y limits
-  fell below the predicted line.
+- **Error direction.** In both fitters, errors now describe where the truth lies
+  relative to the observation (`truth = observed +upper −lower`), as in published
+  values and in the original `bayes_linfit` sampler. Symmetric errors are
+  unaffected.
+- **Hierarchical X limits.** True X was confined to five error bars around the
+  limit, which biased the slope and scatter when errors were small. Limit points
+  are now unbounded under the Gaussian X prior.
+- **Hierarchical intrinsic scatter.** Scatter was added in quadrature to each side
+  of the split-normal error, which shifted the line. It is now convolved with the
+  error for detections and for limits with `use_split_normal_for_limits=True`.
+- **Split-normal survival function.** For `x < mu` it is `1 − 2·w_low·Φ(z_low)`.
+  The v0.3.1 formula was too large by `w_low` in the left tail.
+- **Split-normal mixture moments.** The mixture now matches the mean and variance
+  of the split-normal. The v0.3.1 constants gave half the mean and a variance
+  about 23% too large.
+- **Y limits** use the CDF and survival function of the convolved mixture.
+- **Sampling.** Both samplers are seeded by `random_seed`, check that walkers start
+  with finite probability, and raise an error if the chain stalls. Hierarchical
+  walker initialization no longer fails on recent NumPy versions.
 
-- **Fixed split-normal mixture approximation moments.** The v0.3.1 heuristic
-  constants (`mean = ±0.4·σ`, `std = 0.9·σ_low / 0.85·σ_high`) gave a
-  mixture whose mean was **only 50%** of the true split-normal mean and
-  whose variance was **~23% too large**. The new moment-matched constants
-  `mean = ±sqrt(2/pi)·σ ≈ ±0.798·σ` and `std = sqrt(1 - 2/pi)·σ ≈ 0.603·σ`
-  make the first two moments of the mixture match the true split-normal
-  exactly for any `(σ_low, σ_high)`. SplitStudentT and SplitLaplace now
-  delegate to SplitNormal and inflate stds by their family-specific factor.
+### Compatibility
 
-- **Fixed X-mixture mean sign in the marginalized likelihood.** The
-  effective predicted Y mean derived by completing the square in X_true
-  is `α + β·(X_obs − μ_xj) + μ_yk`. The v0.3.1 code used `X_obs + μ_xj`
-  (wrong sign on `μ_xj`). With v0.3.1's halved mean magnitude this bug
-  was partially hidden — the two errors cancelled to give a plausible
-  but biased fit. With the corrected magnitude alone, the sign bug
-  surfaced as a strong intercept bias at large N (e.g. z ≈ −4.5σ at
-  N=200 in tests). With both fixes applied, multi-seed parameter recovery
-  confirms the marginalized fitter is unbiased on intercept and slope
-  and correctly recovers `sigma_int` (where plain emcee with averaged
-  errors over-estimates `sigma_int` by ~30% because it absorbs the
-  asymmetric noise into the scatter parameter).
-
-- **Fixed `rng.standard_normal(n_walkers, n_data)` call in hierarchical
-  walker initialization** that raised `TypeError` on NumPy ≥ 1.25 (the
-  call needed a shape tuple, not positional ints).
-
-### Backwards Compatibility
-
-- All v0.3.x kwarg forms continue to work unchanged. Default behaviour of
-  `bayesian_regression(...)` is identical to v0.3.1 with `error_dist=SplitNormal()`.
-- `precompute_mixtures`, `fit_gaussian_mixture`, `split_normal_log{pdf,cdf,sf}`
-  are kept as thin wrappers that delegate to the new `SplitNormal` class.
-  Note: `split_normal_logsf` results will differ from v0.3.1 in the left
-  tail because v0.3.1 was buggy — this is a correction, not a regression.
-
-### Tests & Benchmarks
-
-- 22 new unit tests in `tests/test_v04.py` covering PDF normalisation,
-  CDF/SF consistency, mixture-weight invariants, parameter recovery for
-  every shipped family, X upper- and lower-limit recovery, half-Cauchy
-  prior, and a Poisson smoke test.
-- `tests/benchmark_vs_emcee.py` reproduces the notebook comparison
-  (standard emcee vs marginalized vs hierarchical) and adds an X-upper-
-  limit scenario. On the 30-point synthetic data with intercept=2,
-  slope=1.5, σ_int=0.3:
-
-  Single-seed numbers vary; the meaningful comparison is the multi-seed
-  *systematic* bias. Averaged over 12 independent datasets with N=100:
-
-  | Method | Time | mean intercept bias | mean slope bias | mean σ_int bias |
-  |---|---|---|---|---|
-  | plain emcee (avg errors) | ~1.7 s | +0.047 ± 0.023 | −0.028 ± 0.007 | **+0.091 ± 0.010** |
-  | marginalized (this release) | ~9 s | +0.049 ± 0.023 | −0.024 ± 0.007 | **−0.034 ± 0.013** |
-
-  Plain emcee has a ~30% systematic *upward* bias on `sigma_int` because
-  it absorbs the asymmetric measurement noise into the scatter parameter.
-  The marginalized fitter correctly attributes that variance to the
-  asymmetric error model and recovers the true `sigma_int` (mean bias
-  consistent with zero). Intercept and slope biases are similar between
-  methods because for this data the X-noise and Y-noise biases largely
-  cancel.
-
-  With 3 X-upper-limits the marginalized path handles the censored
-  points natively (v0.3.1 silently ignored them), at ~2x the cost.
+- The original `bayes_linfit` module and `bayesian_regression_mcmc` are removed.
+  Use `bayesian_regression`.
+- v0.3.x keyword arguments still work, but default results differ because of the
+  X prior and the fixes above.
+- `precompute_mixtures`, `fit_gaussian_mixture` and `split_normal_log{pdf,cdf,sf}`
+  remain available.
 
 ### Documentation
 
-- `MANUAL.md` updated with a new "v0.4 features" section covering the
-  pluggable distributions, count likelihoods, and X-limit quadrature.
-- README features table updated: X limits are no longer hierarchical-only.
+- New manual, example notebook, test suite and MIT licence file.
 
 ## v0.3.1 (2026-01-29)
 

@@ -175,7 +175,7 @@ their far tails are approximate. See the [manual](MANUAL.md) for details.
 
 ## **📄 License**
 
-MIT License
+[MIT License](LICENSE)
 
 ---
 

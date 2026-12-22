@@ -176,11 +176,10 @@ def split_normal_logsf(x, mu, sigma_low, sigma_high):
 
     result = np.zeros_like(x, dtype=np.float64)
 
-    # For x < mu: SF = w_low * 2 * Phi(-z_low) + w_high
+    # For x < mu: SF = 1 - w_low * 2 * Phi(z_low)
     mask_low = x < mu
     if np.any(mask_low):
-        result[mask_low] = (w_low[mask_low] * 2.0 * norm.sf(z_low[mask_low]) +
-                            w_high[mask_low])
+        result[mask_low] = 1.0 - w_low[mask_low] * 2.0 * norm.cdf(z_low[mask_low])
 
     # For x >= mu: SF = w_high * 2 * Phi(-z_high)
     mask_high = ~mask_low
@@ -430,7 +429,8 @@ def _log_prior_x_hyper(x_hyper, bounds):
 def log_prior_hierarchical(theta, n_data, x_obs, x_err_low, x_err_high,
                             prior_intercept=(-100, 100),
                             prior_slope=(-100, 100),
-                            prior_sigma_int=(0, 10)):
+                            prior_sigma_int=(0, 10),
+                            x_free=None):
     """
     Log-prior for hierarchical model.
 
@@ -450,6 +450,9 @@ def log_prior_hierarchical(theta, n_data, x_obs, x_err_low, x_err_high,
         Uniform prior bounds for slope.
     prior_sigma_int : tuple, default=(0, 10)
         Uniform prior bounds for intrinsic scatter.
+    x_free : ndarray of bool or None
+        Points whose X_true may lie at any distance from x_obs. Used for X
+        limits, where the true value can be far beyond the limit.
 
     Returns
     -------
@@ -476,7 +479,10 @@ def log_prior_hierarchical(theta, n_data, x_obs, x_err_low, x_err_high,
     # Weakly informative prior on X_true: must be within ~5 sigma of X_obs
     # This prevents X_true from wandering too far from observed values
     sigma_prior = 5.0 * np.maximum(np.maximum(x_err_low, x_err_high), 0.1)
-    if np.any(np.abs(x_true - x_obs) > sigma_prior):
+    outside = np.abs(x_true - x_obs) > sigma_prior
+    if x_free is not None:
+        outside &= ~x_free
+    if np.any(outside):
         return -np.inf
 
     return 0.0
@@ -523,16 +529,23 @@ def log_probability_hierarchical(theta, x_obs, y_obs,
     n_data = len(x_obs)
 
     lp_x = 0.0
+    x_free = None
     if x_prior_bounds is not None:
         theta, (mu, tau) = theta[:-2], theta[-2:]
         if not np.isfinite(_log_prior_x_hyper((mu, tau), x_prior_bounds)):
             return -np.inf
         lp_x = float(np.sum(norm.logpdf(theta[3:], mu, tau)))
+        # The Gaussian prior already keeps limit points finite. With a flat prior
+        # they still need the bound around x_obs.
+        x_free = np.zeros(n_data, dtype=bool)
+        for mask in (x_upper_limits, x_lower_limits):
+            if mask is not None:
+                x_free |= mask
 
     # Compute log-prior
     lp = log_prior_hierarchical(
         theta, n_data, x_obs, x_err_low, x_err_high,
-        prior_intercept, prior_slope, prior_sigma_int
+        prior_intercept, prior_slope, prior_sigma_int, x_free
     )
 
     if not np.isfinite(lp):
@@ -841,7 +854,8 @@ def bayesian_regression(x, y, x_err_lower, x_err_upper,
     x_prior : {"gaussian", "flat"}
         Prior on latent X_true. ``"gaussian"`` fits the mean and width of the
         X distribution along with the line and adds two parameters. ``"flat"``
-        reproduces the earlier behaviour, which biases the slope toward zero.
+        reproduces the earlier behaviour, which biases the slope toward zero
+        and keeps X_true within five error bars of ``x``, even for X limits.
 
     Returns
     -------
@@ -934,8 +948,14 @@ def bayesian_regression(x, y, x_err_lower, x_err_upper,
                                  prior_intercept, prior_slope, prior_sigma_int, rng=rng)
         if x_prior_bounds is None:
             return pos
-        return np.hstack([pos, _initialize_x_prior(
-            size, x, x_err_lower, x_err_upper, x_prior_bounds, rng, x_detected)])
+        hyper = _initialize_x_prior(
+            size, x, x_err_lower, x_err_upper, x_prior_bounds, rng, x_detected)
+        # Spread limit points over the allowed side, on the scale of the X distribution.
+        for mask, sign in ((x_upper_limits, -1.0), (x_lower_limits, 1.0)):
+            if mask is not None and np.any(mask):
+                step = np.abs(rng.standard_normal((size, int(np.sum(mask)))))
+                pos[:, 3:][:, mask] = x[mask] + sign * 0.5 * hyper[:, 1:] * step
+        return np.hstack([pos, hyper])
 
     pos = redraw(n_walkers)
 
